@@ -1,0 +1,89 @@
+# Network Security Monitor Configuration
+
+[general]
+log_level = "info"
+data_dir = "."
+
+[capture]
+# Leave empty to auto-select first available device
+# Use "nsm devices" to list available devices
+device = "Wi-Fi"
+promiscuous = true
+snaplen = 65535
+bpf_filter = ""
+buffer_size = 10485760
+
+[detection]
+port_scan_enabled = true
+port_scan_syn_threshold = 15
+port_scan_connect_threshold = 20
+port_scan_udp_threshold = 15
+port_scan_time_window_secs = 60
+port_scan_cooldown_secs = 300
+
+rule_engine_enabled = true
+rule_files = ["rules/*.rules"]
+
+[detection.rule_vars]
+HOME_NET = "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12"
+EXTERNAL_NET = "!$HOME_NET"
+HTTP_PORTS = "80,8080,443"
+DNS_PORTS = "53"
+SSH_PORTS = "22"
+
+[web]
+enabled = true
+listen_addr = "127.0.0.1"
+listen_port = 8080
+ws_packets_per_sec = 10
+# API key authentication (empty = no auth, local dashboard works without keys)
+api_keys = []
+# CORS allowed origins (empty = permissive for local use)
+cors_allowed_origins = []
+
+[storage]
+db_filename = "nsm.db"
+write_batch_size = 100
+write_batch_timeout_ms = 1000
+traffic_stats_retention_days = 30
+alerts_retention_days = 90
+events_retention_days = 30
+connections_retention_days = 7
+
+[alerting]
+min_severity = "low"
+store_packet_data = false
+max_packet_store_size = 1500
+
+[device_security]
+dns_analysis = true
+device_profiling = true
+protocol_analysis = true
+# DNS servers on your LAN (e.g. router). Queries to other servers generate alerts.
+local_dns_servers = []
+# Only track these MAC addresses (empty = track all devices)
+monitored_devices = []
+# Internal network ranges (used for identifying external traffic)
+internal_networks = ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]
+
+# Webhook push notifications for alerts
+# Uncomment and configure to receive alerts via webhook
+#
+# [[webhooks]]
+# name = "slack-alerts"
+# url = "https://hooks.slack.com/services/XXX/YYY/ZZZ"
+# min_severity = "high"
+# format = "slack"
+# timeout_secs = 10
+# max_retries = 2
+#
+# [[webhooks]]
+# name = "discord-alerts"
+# url = "https://discord.com/api/webhooks/XXX/YYY"
+# min_severity = "medium"
+# format = "discord"
+#
+# [[webhooks]]
+# name = "generic-json"
+# url = "http://my-server:5000/nsm-alerts"
+# format = "json"

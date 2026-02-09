@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Network Security Monitor</title>
+    <link rel="stylesheet" href="/css/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+</head>
+<body>
+    <div id="app">
+        <nav id="sidebar">
+            <div class="logo">
+                <span class="logo-icon">&#9741;</span>
+                <span class="logo-text">NSM</span>
+            </div>
+            <a href="#/" class="nav-link active" data-page="dashboard">
+                <span class="nav-icon">&#9632;</span> Dashboard
+            </a>
+            <a href="#/alerts" class="nav-link" data-page="alerts">
+                <span class="nav-icon">&#9888;</span> Alerts
+                <span id="alert-badge" class="badge hidden">0</span>
+            </a>
+            <a href="#/traffic" class="nav-link" data-page="traffic">
+                <span class="nav-icon">&#8644;</span> Traffic
+            </a>
+            <a href="#/rules" class="nav-link" data-page="rules">
+                <span class="nav-icon">&#9881;</span> Rules
+            </a>
+            <div class="sidebar-footer">
+                <div id="ws-status" class="ws-indicator disconnected">
+                    <span class="ws-dot"></span>
+                    <span class="ws-label">Disconnected</span>
+                </div>
+            </div>
+        </nav>
+        <main id="content">
+            <div id="page-dashboard" class="page"></div>
+            <div id="page-alerts" class="page hidden"></div>
+            <div id="page-traffic" class="page hidden"></div>
+            <div id="page-rules" class="page hidden"></div>
+        </main>
+    </div>
+    <script src="/js/app.js"></script>
+    <script src="/js/dashboard.js"></script>
+    <script src="/js/alerts.js"></script>
+</body>
+</html>
