@@ -109,7 +109,9 @@ function handleWsMessage(msg) {
         case 'stats':
             // Stats: update text values in place (no DOM rebuild)
             NSM.stats = msg.data;
-            updateAlertBadge(msg.data.unacknowledged_alerts || 0);
+            if (typeof Education === 'undefined' || Education.isPageUnlocked('alerts')) {
+                updateAlertBadge(msg.data.unacknowledged_alerts || 0);
+            }
             if (NSM.currentPage === 'dashboard') {
                 updateDashboardStats(msg.data);
             }
@@ -130,6 +132,12 @@ function updateAlertBadge(count) {
 // --- Router ---
 
 function navigateTo(page) {
+    // Education layer: block navigation to locked pages
+    if (typeof Education !== 'undefined' && !Education.isPageUnlocked(page)) {
+        Education.showLockedMessage(page);
+        return;
+    }
+
     NSM.currentPage = page;
 
     document.querySelectorAll('.nav-link').forEach(link => {
@@ -314,6 +322,7 @@ function timeAgo(dateStr) {
 // --- Init ---
 
 document.addEventListener('DOMContentLoaded', () => {
+    if (typeof Education !== 'undefined') Education.init();
     initRouter();
     connectWebSocket();
 });

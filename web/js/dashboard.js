@@ -72,6 +72,7 @@ async function loadDashboard() {
             </div>
         `;
         _dashboardReady = true;
+        if (typeof Education !== 'undefined') Education.applyDashboardVisibility();
     }
 
     // Fetch all data once
