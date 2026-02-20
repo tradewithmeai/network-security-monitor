@@ -7,6 +7,7 @@ const NSM = {
     packetBuffer: [],
     maxPacketBuffer: 200,
     stats: {},
+    _pendingRefresh: {},
 };
 
 // --- API Client ---
@@ -75,6 +76,16 @@ function updateWsStatus(connected) {
     }
 }
 
+// Debounce helper: coalesces rapid-fire calls into one, firing at most
+// once per `delay` ms.  Returns the wrapper function.
+function debouncedRefresh(key, fn, delay) {
+    if (NSM._pendingRefresh[key]) return;          // already scheduled
+    NSM._pendingRefresh[key] = setTimeout(() => {
+        delete NSM._pendingRefresh[key];
+        fn();
+    }, delay);
+}
+
 function handleWsMessage(msg) {
     switch (msg.type) {
         case 'packet':
@@ -83,18 +94,20 @@ function handleWsMessage(msg) {
                 NSM.packetBuffer.length = NSM.maxPacketBuffer;
             }
             if (NSM.currentPage === 'traffic') {
-                renderTrafficFeed();
+                debouncedRefresh('traffic', renderTrafficFeed, 250);
             }
             break;
         case 'alert':
+            // Dashboard: prepend alert directly from WS data (no API call)
             if (NSM.currentPage === 'dashboard') {
-                loadDashboard();
+                pushRecentAlert(msg.data);
             }
             if (NSM.currentPage === 'alerts') {
-                loadAlerts();
+                debouncedRefresh('alerts', fetchAlerts, 2000);
             }
             break;
         case 'stats':
+            // Stats: update text values in place (no DOM rebuild)
             NSM.stats = msg.data;
             updateAlertBadge(msg.data.unacknowledged_alerts || 0);
             if (NSM.currentPage === 'dashboard') {
