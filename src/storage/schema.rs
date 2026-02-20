@@ -101,6 +101,8 @@ fn create_tables(conn: &Connection) -> Result<(), rusqlite::Error> {
             bytes_to_src INTEGER NOT NULL DEFAULT 0
         );
 
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_connections_flow
+            ON connections(src_ip, src_port, dst_ip, dst_port, protocol);
         CREATE INDEX IF NOT EXISTS idx_connections_state ON connections(state);
         CREATE INDEX IF NOT EXISTS idx_connections_last_seen ON connections(last_seen);
 

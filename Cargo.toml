@@ -49,6 +49,9 @@ rust-embed = "8"
 # HTTP client for webhook delivery
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
+# GeoIP lookup
+maxminddb = "0.24"
+
 # Windows service support
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.7"

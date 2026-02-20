@@ -160,7 +160,10 @@ impl DnsAnalyzer {
                 // Suspicious domain (high entropy)
                 if is_query {
                     let entropy = shannon_entropy(&question.name);
-                    if entropy > 4.0 && question.name.len() > 20 {
+                    if entropy > 4.3
+                        && question.name.len() > 30
+                        && !is_known_cloud_domain(&question.name)
+                    {
                         if self.check_cooldown(device_ip, &format!("dga_{}", &question.name)) {
                             events.push(DnsEvent::SuspiciousDomain {
                                 device_mac: device_mac.clone(),
@@ -173,7 +176,7 @@ impl DnsAnalyzer {
 
                     // DNS tunneling check (long labels)
                     let max_label = question.name.split('.').map(|l| l.len()).max().unwrap_or(0);
-                    if max_label > 50 {
+                    if max_label > 50 && !is_known_cloud_domain(&question.name) {
                         if self.check_cooldown(device_ip, "dns_tunnel") {
                             events.push(DnsEvent::DnsTunneling {
                                 device_mac: device_mac.clone(),
@@ -400,6 +403,63 @@ fn rcode_str(rcode: u8) -> String {
     }
 }
 
+/// Known cloud/CDN domain suffixes that legitimately have long, high-entropy names.
+/// These are excluded from DGA and tunneling heuristics.
+const KNOWN_CLOUD_SUFFIXES: &[&str] = &[
+    ".amazonaws.com",
+    ".cloudfront.net",
+    ".azurewebsites.net",
+    ".azure.com",
+    ".azure-dns.com",
+    ".windows.net",
+    ".microsoftonline.com",
+    ".googleapis.com",
+    ".googleusercontent.com",
+    ".google.com",
+    ".gstatic.com",
+    ".cloudflare.com",
+    ".cloudflare-dns.com",
+    ".akamaiedge.net",
+    ".akamai.net",
+    ".akadns.net",
+    ".edgekey.net",
+    ".edgesuite.net",
+    ".fastly.net",
+    ".cdn77.org",
+    ".incapdns.net",
+    ".trafficmanager.net",
+    ".datadoghq.com",
+    ".datadoghq.eu",
+    ".sentry.io",
+    ".newrelic.com",
+    ".nr-data.net",
+    ".pendo.io",
+    ".segment.io",
+    ".segment.com",
+    ".launchdarkly.com",
+    ".doubleclick.net",
+    ".googlesyndication.com",
+    ".facebook.com",
+    ".fbcdn.net",
+    ".apple.com",
+    ".icloud.com",
+    ".apple-dns.net",
+    ".mzstatic.com",
+    ".github.com",
+    ".github.io",
+    ".githubusercontent.com",
+    ".elb.amazonaws.com",
+    ".s3.amazonaws.com",
+    ".execute-api.amazonaws.com",
+];
+
+fn is_known_cloud_domain(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    KNOWN_CLOUD_SUFFIXES
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+}
+
 /// Calculate Shannon entropy of a string (ignoring dots).
 fn shannon_entropy(s: &str) -> f64 {
     let chars: Vec<char> = s.chars().filter(|c| *c != '.').collect();
@@ -419,4 +479,169 @@ fn shannon_entropy(s: &str) -> f64 {
         }
     }
     entropy
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_dns_name_simple() {
+        // Encode "example.com" in DNS wire format
+        let data = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // header padding
+            0x00, 0x00, 0x00, 0x00,
+            0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', // "example" label
+            0x03, b'c', b'o', b'm', // "com" label
+            0x00, // root
+        ];
+        let (name, offset) = parse_dns_name(&data, 12).unwrap();
+        assert_eq!(name, "example.com");
+        assert_eq!(offset, 25);
+    }
+
+    #[test]
+    fn test_parse_dns_name_with_pointer() {
+        // Name with compression pointer
+        let mut data = vec![0u8; 20];
+        // Put "com" at offset 12
+        data[12] = 3;
+        data[13] = b'c';
+        data[14] = b'o';
+        data[15] = b'm';
+        data[16] = 0; // root
+        // Put a pointer to offset 12 at position 17
+        data[17] = 0xC0;
+        data[18] = 12;
+
+        let (name, _) = parse_dns_name(&data, 12).unwrap();
+        assert_eq!(name, "com");
+
+        // Now a name that uses the pointer
+        // "test" + pointer to offset 12
+        data.push(4); // length 4 at index 20
+        data.push(b't');
+        data.push(b'e');
+        data.push(b's');
+        data.push(b't');
+        data.push(0xC0); // pointer
+        data.push(12); // to offset 12
+
+        let (name, _) = parse_dns_name(&data, 20).unwrap();
+        assert_eq!(name, "test.com");
+    }
+
+    #[test]
+    fn test_parse_dns_packet_query() {
+        // Minimal DNS query for "test.com" type A
+        let mut pkt = vec![
+            0x12, 0x34, // transaction ID
+            0x01, 0x00, // flags: standard query
+            0x00, 0x01, // questions: 1
+            0x00, 0x00, // answers: 0
+            0x00, 0x00, // authority: 0
+            0x00, 0x00, // additional: 0
+        ];
+        // Question: test.com type A class IN
+        pkt.extend_from_slice(&[
+            0x04, b't', b'e', b's', b't',
+            0x03, b'c', b'o', b'm',
+            0x00,       // root
+            0x00, 0x01, // type A
+            0x00, 0x01, // class IN
+        ]);
+
+        let parsed = parse_dns_packet(&pkt).unwrap();
+        assert_eq!(parsed.questions.len(), 1);
+        assert_eq!(parsed.questions[0].name, "test.com");
+        assert_eq!(parsed.questions[0].qtype_str, "A");
+        assert_eq!(parsed.rcode, 0);
+    }
+
+    #[test]
+    fn test_parse_dns_packet_response_with_answer() {
+        let mut pkt = vec![
+            0x12, 0x34, // transaction ID
+            0x81, 0x80, // flags: response, no error
+            0x00, 0x01, // questions: 1
+            0x00, 0x01, // answers: 1
+            0x00, 0x00,
+            0x00, 0x00,
+        ];
+        // Question
+        pkt.extend_from_slice(&[
+            0x04, b't', b'e', b's', b't',
+            0x03, b'c', b'o', b'm',
+            0x00, 0x00, 0x01, 0x00, 0x01,
+        ]);
+        // Answer: pointer to name, type A, class IN, TTL, rdlen 4, IP
+        pkt.extend_from_slice(&[
+            0xC0, 12,   // pointer to question name
+            0x00, 0x01, // type A
+            0x00, 0x01, // class IN
+            0x00, 0x00, 0x00, 0x3C, // TTL = 60
+            0x00, 0x04, // rdlength = 4
+            0x01, 0x02, 0x03, 0x04, // IP 1.2.3.4
+        ]);
+
+        let parsed = parse_dns_packet(&pkt).unwrap();
+        assert_eq!(parsed.answers.len(), 1);
+        assert_eq!(parsed.answers[0], "1.2.3.4");
+    }
+
+    #[test]
+    fn test_parse_dns_nxdomain() {
+        let pkt = vec![
+            0x12, 0x34,
+            0x81, 0x83, // flags: response, NXDOMAIN (rcode=3)
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x03, b'f', b'o', b'o',
+            0x03, b'b', b'a', b'r',
+            0x00, 0x00, 0x01, 0x00, 0x01,
+        ];
+        let parsed = parse_dns_packet(&pkt).unwrap();
+        assert_eq!(parsed.rcode, 3);
+        assert_eq!(parsed.questions[0].name, "foo.bar");
+    }
+
+    #[test]
+    fn test_parse_dns_too_short() {
+        assert!(parse_dns_packet(&[0; 5]).is_none());
+    }
+
+    #[test]
+    fn test_shannon_entropy_uniform() {
+        // All unique characters should have high entropy
+        let e = shannon_entropy("abcdefghijklmnop");
+        assert!(e > 3.5, "entropy should be high for uniform distribution: {}", e);
+    }
+
+    #[test]
+    fn test_shannon_entropy_repeated() {
+        // All same character should have zero entropy
+        let e = shannon_entropy("aaaaaaaaaa");
+        assert!(e < 0.01, "entropy should be near 0 for repeated: {}", e);
+    }
+
+    #[test]
+    fn test_is_known_cloud_domain() {
+        assert!(is_known_cloud_domain("something.amazonaws.com"));
+        assert!(is_known_cloud_domain("cdn.cloudflare.com"));
+        assert!(!is_known_cloud_domain("evil-c2.badactor.xyz"));
+    }
+
+    #[test]
+    fn test_qtype_to_string() {
+        assert_eq!(qtype_to_string(1), "A");
+        assert_eq!(qtype_to_string(28), "AAAA");
+        assert_eq!(qtype_to_string(15), "MX");
+        assert_eq!(qtype_to_string(999), "TYPE999");
+    }
+
+    #[test]
+    fn test_rcode_str() {
+        assert_eq!(rcode_str(0), "NOERROR");
+        assert_eq!(rcode_str(3), "NXDOMAIN");
+        assert_eq!(rcode_str(5), "REFUSED");
+    }
 }

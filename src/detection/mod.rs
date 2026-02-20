@@ -1,5 +1,7 @@
+pub mod connection_tracker;
 pub mod device_profiler;
 pub mod dns;
+pub mod geoip;
 pub mod port_scan;
 pub mod protocol_analyzer;
 pub mod rules;
@@ -16,8 +18,9 @@ use uuid::Uuid;
 use crate::alert::AlertManager;
 use crate::alert::types::{Alert, AlertSource, Severity};
 use crate::capture::packet::ParsedPacket;
-use crate::config::{DetectionConfig, DeviceSecurityConfig};
+use crate::config::{AlertingConfig, DetectionConfig, DeviceSecurityConfig};
 use crate::storage::StorageEvent;
+use connection_tracker::ConnectionTracker;
 use device_profiler::DeviceProfiler;
 use dns::{DnsAnalyzer, DnsEvent};
 use port_scan::PortScanDetector;
@@ -34,6 +37,7 @@ pub struct RuleReloadResult {
 pub fn spawn_detection_task(
     config: &DetectionConfig,
     device_security: &DeviceSecurityConfig,
+    alerting_config: &AlertingConfig,
     mut rule_engine: Option<rules::matcher::RuleEngine>,
     mut packet_rx: broadcast::Receiver<ParsedPacket>,
     storage_tx: mpsc::Sender<StorageEvent>,
@@ -55,9 +59,16 @@ pub fn spawn_detection_task(
     let protocol_enabled = device_security.protocol_analysis;
     let local_dns_servers = device_security.local_dns_servers.clone();
     let monitored_devices = device_security.monitored_devices.clone();
+    let gateway_threshold = device_security.gateway_detection_threshold;
+    let ip_change_cooldown = device_security.ip_change_cooldown_secs;
+    let dedup_window = alerting_config.dedup_window_secs;
 
     tokio::spawn(async move {
-        let alert_mgr = Arc::new(AlertManager::new(storage_tx.clone(), alert_broadcast));
+        let alert_mgr = Arc::new(AlertManager::new(
+            storage_tx.clone(),
+            alert_broadcast,
+            dedup_window,
+        ));
 
         let mut port_scanner = if port_scan_enabled {
             Some(PortScanDetector::new(
@@ -78,7 +89,11 @@ pub fn spawn_detection_task(
         };
 
         let mut device_profiler = if profiler_enabled {
-            Some(DeviceProfiler::new(&monitored_devices))
+            Some(DeviceProfiler::new(
+                &monitored_devices,
+                gateway_threshold,
+                ip_change_cooldown,
+            ))
         } else {
             None
         };
@@ -88,6 +103,8 @@ pub fn spawn_detection_task(
         } else {
             None
         };
+
+        let mut conn_tracker = ConnectionTracker::new();
 
         let mut cleanup_interval = tokio::time::interval(Duration::from_secs(30));
         cleanup_interval.tick().await;
@@ -366,11 +383,18 @@ pub fn spawn_detection_task(
                                     }
                                 }
                             }
+
+                            // Connection tracking
+                            conn_tracker.process_packet(&pkt);
                         }
                         Err(broadcast::error::RecvError::Lagged(n)) => {
                             debug!(missed = n, "detection engine lagged");
                         }
                         Err(broadcast::error::RecvError::Closed) => {
+                            // Flush connection tracker before exit
+                            for record in conn_tracker.flush() {
+                                let _ = storage_tx.send(StorageEvent::UpsertConnection(record)).await;
+                            }
                             // Flush device profiler before exit
                             if let Some(ref mut profiler) = device_profiler {
                                 let records = profiler.flush();
@@ -395,6 +419,15 @@ pub fn spawn_detection_task(
                     }
                     if let Some(ref mut analyzer) = protocol_analyzer {
                         analyzer.cleanup();
+                    }
+                    alert_mgr.cleanup_dedup();
+                    // Flush connection tracker to storage
+                    let conn_records = conn_tracker.flush();
+                    for record in conn_records {
+                        if let Err(e) = storage_tx.send(StorageEvent::UpsertConnection(record)).await {
+                            warn!("failed to send connection record: {}", e);
+                            break;
+                        }
                     }
                     // Flush device profiler stats to storage
                     if let Some(ref mut profiler) = device_profiler {
@@ -441,6 +474,10 @@ pub fn spawn_detection_task(
                 }
                 _ = shutdown.changed() => {
                     if *shutdown.borrow() {
+                        // Flush connection tracker before exit
+                        for record in conn_tracker.flush() {
+                            let _ = storage_tx.send(StorageEvent::UpsertConnection(record)).await;
+                        }
                         // Flush device profiler before exit
                         if let Some(ref mut profiler) = device_profiler {
                             let records = profiler.flush();

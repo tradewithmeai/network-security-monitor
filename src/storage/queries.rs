@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use rusqlite::{params, Connection};
 
 use crate::alert::types::Alert;
+use crate::detection::connection_tracker::ConnectionRecord;
 use super::models::{TrafficStats, AppEvent, DnsQueryRecord, DeviceRecord, ProtocolEventRecord};
 
 pub fn insert_alert(conn: &Connection, alert: &Alert) -> Result<(), rusqlite::Error> {
@@ -651,6 +652,35 @@ pub fn insert_protocol_event(conn: &Connection, r: &ProtocolEventRecord) -> Resu
             r.event_type,
             r.detail.as_ref().map(|d| d.to_string()),
             r.severity,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn upsert_connection(conn: &Connection, r: &ConnectionRecord) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO connections (src_ip, src_port, dst_ip, dst_port, protocol, state, first_seen, last_seen, packets_to_dst, packets_to_src, bytes_to_dst, bytes_to_src)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT(src_ip, src_port, dst_ip, dst_port, protocol) DO UPDATE SET
+           state = excluded.state,
+           last_seen = excluded.last_seen,
+           packets_to_dst = excluded.packets_to_dst,
+           packets_to_src = excluded.packets_to_src,
+           bytes_to_dst = excluded.bytes_to_dst,
+           bytes_to_src = excluded.bytes_to_src",
+        params![
+            r.src_ip,
+            r.src_port as i32,
+            r.dst_ip,
+            r.dst_port as i32,
+            r.protocol,
+            r.state,
+            r.first_seen,
+            r.last_seen,
+            r.packets_to_dst as i64,
+            r.packets_to_src as i64,
+            r.bytes_to_dst as i64,
+            r.bytes_to_src as i64,
         ],
     )?;
     Ok(())

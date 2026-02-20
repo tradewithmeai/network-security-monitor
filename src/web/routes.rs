@@ -35,6 +35,9 @@ pub fn build_router(state: Arc<AppState>, cors_origins: &[String]) -> Router {
             get(handlers::export_traffic_stats),
         )
         .route("/rules/reload", post(handlers::reload_rules))
+        .route("/geoip/{ip}", get(handlers::geoip_lookup))
+        .route("/pcap/files", get(handlers::list_pcap_files))
+        .route("/pcap/download/{filename}", get(handlers::download_pcap))
         // Device security routes
         .route("/devices", get(handlers::get_devices))
         .route("/devices/{mac}", get(handlers::get_device))

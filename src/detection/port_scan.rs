@@ -169,3 +169,160 @@ impl PortScanDetector {
         self.last_alerted.retain(|_, v| now.duration_since(*v) < cooldown_cutoff);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::packet::{ParsedPacket, TcpFlags};
+    use chrono::Utc;
+
+    fn make_syn_packet(src: &str, dst: &str, dst_port: u16) -> ParsedPacket {
+        ParsedPacket {
+            timestamp: Utc::now(),
+            src_mac: None,
+            dst_mac: None,
+            eth_type: 0x0800,
+            src_ip: Some(src.parse().unwrap()),
+            dst_ip: Some(dst.parse().unwrap()),
+            protocol: Protocol::Tcp,
+            src_port: Some(50000),
+            dst_port: Some(dst_port),
+            tcp_flags: Some(TcpFlags { syn: true, ack: false, fin: false, rst: false, psh: false, urg: false }),
+            payload_len: 0,
+            total_len: 54,
+            ttl: Some(64),
+            raw_data: vec![],
+            payload_data: vec![],
+        }
+    }
+
+    fn make_udp_probe(src: &str, dst: &str, dst_port: u16) -> ParsedPacket {
+        ParsedPacket {
+            timestamp: Utc::now(),
+            src_mac: None,
+            dst_mac: None,
+            eth_type: 0x0800,
+            src_ip: Some(src.parse().unwrap()),
+            dst_ip: Some(dst.parse().unwrap()),
+            protocol: Protocol::Udp,
+            src_port: Some(50000),
+            dst_port: Some(dst_port),
+            tcp_flags: None,
+            payload_len: 8,
+            total_len: 50,
+            ttl: Some(64),
+            raw_data: vec![],
+            payload_data: vec![],
+        }
+    }
+
+    #[test]
+    fn test_syn_scan_below_threshold() {
+        let mut detector = PortScanDetector::new(5, 10, 5, 60, 300);
+
+        // Send 4 SYN packets to different ports (below threshold of 5)
+        for port in 1..=4 {
+            let result = detector.process_packet(&make_syn_packet("10.0.0.1", "10.0.0.2", port));
+            assert!(result.is_none());
+        }
+    }
+
+    #[test]
+    fn test_syn_scan_triggers_at_threshold() {
+        let mut detector = PortScanDetector::new(5, 10, 5, 60, 300);
+
+        for port in 1..=4 {
+            let result = detector.process_packet(&make_syn_packet("10.0.0.1", "10.0.0.2", port));
+            assert!(result.is_none());
+        }
+
+        // 5th unique port should trigger
+        let result = detector.process_packet(&make_syn_packet("10.0.0.1", "10.0.0.2", 5));
+        assert!(result.is_some());
+        let event = result.unwrap();
+        assert_eq!(event.scan_type, ScanType::Syn);
+        assert_eq!(event.port_count, 5);
+        assert_eq!(event.src_ip, "10.0.0.1".parse::<IpAddr>().unwrap());
+    }
+
+    #[test]
+    fn test_cooldown_suppresses_second_alert() {
+        let mut detector = PortScanDetector::new(3, 10, 3, 60, 300);
+
+        // First scan triggers
+        for port in 1..=3 {
+            detector.process_packet(&make_syn_packet("10.0.0.1", "10.0.0.2", port));
+        }
+
+        // Second scan should be suppressed by cooldown
+        for port in 100..=102 {
+            let result = detector.process_packet(&make_syn_packet("10.0.0.1", "10.0.0.2", port));
+            // All should be None due to cooldown
+            assert!(result.is_none(), "port {} should be suppressed", port);
+        }
+    }
+
+    #[test]
+    fn test_different_source_ips_tracked_independently() {
+        let mut detector = PortScanDetector::new(3, 10, 3, 60, 300);
+
+        // Attacker 1
+        for port in 1..=3 {
+            detector.process_packet(&make_syn_packet("10.0.0.1", "10.0.0.2", port));
+        }
+
+        // Attacker 2 should still be at 0
+        for port in 1..=2 {
+            let result = detector.process_packet(&make_syn_packet("10.0.0.3", "10.0.0.2", port));
+            assert!(result.is_none());
+        }
+        let result = detector.process_packet(&make_syn_packet("10.0.0.3", "10.0.0.2", 3));
+        assert!(result.is_some()); // Triggers independently
+    }
+
+    #[test]
+    fn test_udp_scan_detection() {
+        let mut detector = PortScanDetector::new(5, 10, 3, 60, 300);
+
+        for port in 1..=2 {
+            let result = detector.process_packet(&make_udp_probe("10.0.0.1", "10.0.0.2", port));
+            assert!(result.is_none());
+        }
+
+        let result = detector.process_packet(&make_udp_probe("10.0.0.1", "10.0.0.2", 3));
+        assert!(result.is_some());
+        assert_eq!(result.unwrap().scan_type, ScanType::Udp);
+    }
+
+    #[test]
+    fn test_duplicate_ports_not_double_counted() {
+        let mut detector = PortScanDetector::new(5, 10, 5, 60, 300);
+
+        // Same port hit multiple times
+        for _ in 0..10 {
+            let result = detector.process_packet(&make_syn_packet("10.0.0.1", "10.0.0.2", 80));
+            assert!(result.is_none());
+        }
+    }
+
+    #[test]
+    fn test_ports_sample_is_sorted() {
+        let mut detector = PortScanDetector::new(5, 10, 5, 60, 300);
+
+        let ports = [443, 22, 80, 8080, 3389];
+        for &port in &ports {
+            detector.process_packet(&make_syn_packet("10.0.0.1", "10.0.0.2", port));
+        }
+
+        // Need to check the most recent process_packet result
+        // Actually the last one triggers, let's just verify by creating fresh
+        let mut detector = PortScanDetector::new(5, 10, 5, 60, 300);
+        for &port in &ports[..4] {
+            detector.process_packet(&make_syn_packet("10.0.0.1", "10.0.0.2", port));
+        }
+        let result = detector.process_packet(&make_syn_packet("10.0.0.1", "10.0.0.2", ports[4]));
+        let event = result.unwrap();
+        let sorted = event.ports_sample.windows(2).all(|w| w[0] <= w[1]);
+        assert!(sorted, "ports should be sorted: {:?}", event.ports_sample);
+    }
+}

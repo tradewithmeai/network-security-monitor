@@ -1,5 +1,6 @@
 pub mod device;
 pub mod packet;
+pub mod pcap_writer;
 
 use chrono::Utc;
 use etherparse::SlicedPacket;
@@ -154,11 +155,27 @@ pub async fn run_capture_loop(
     let mut packet_count: u64 = 0;
     let mut error_count: u64 = 0;
 
+    // Optional pcap file writer
+    let mut pcap_writer = if config.pcap_export {
+        info!(dir = %config.pcap_dir, "pcap export enabled");
+        Some(pcap_writer::PcapWriter::new(
+            &config.pcap_dir,
+            config.pcap_max_file_size_mb,
+            config.pcap_max_files,
+            config.snaplen,
+        ))
+    } else {
+        None
+    };
+
     info!("capture loop started");
 
     loop {
         // Check for shutdown
         if *shutdown.borrow() {
+            if let Some(ref mut writer) = pcap_writer {
+                writer.flush();
+            }
             info!(packets = packet_count, errors = error_count, "capture loop stopping");
             break;
         }
@@ -168,6 +185,11 @@ pub async fn run_capture_loop(
 
         match packet_result {
             Ok(packet) => {
+                // Write raw packet to pcap file before parsing
+                if let Some(ref mut writer) = pcap_writer {
+                    writer.write_packet(packet.data);
+                }
+
                 if let Some(parsed) = parse_packet(packet.data) {
                     packet_count += 1;
                     // broadcast::send only fails if there are no receivers, which is fine
@@ -175,7 +197,10 @@ pub async fn run_capture_loop(
                 }
             }
             Err(pcap::Error::TimeoutExpired) => {
-                // Normal timeout, check shutdown and continue
+                // Normal timeout, flush pcap writer and check shutdown
+                if let Some(ref mut writer) = pcap_writer {
+                    writer.flush();
+                }
                 tokio::task::yield_now().await;
                 continue;
             }

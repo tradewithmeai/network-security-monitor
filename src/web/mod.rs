@@ -16,6 +16,7 @@ use tracing::info;
 use crate::alert::types::Alert;
 use crate::capture::packet::ParsedPacket;
 use crate::config::WebConfig;
+use crate::detection::geoip::GeoIpResolver;
 use crate::detection::RuleReloadResult;
 use crate::storage::DbHandle;
 
@@ -31,6 +32,7 @@ pub struct AppState {
     pub rules_info: std::sync::RwLock<Vec<serde_json::Value>>,
     pub api_keys: HashSet<String>,
     pub rule_reload_tx: Option<mpsc::Sender<oneshot::Sender<RuleReloadResult>>>,
+    pub geoip: GeoIpResolver,
 }
 
 /// Start the web server. Returns a JoinHandle for the server task.
@@ -43,6 +45,7 @@ pub async fn start_server(
     device_name: String,
     rules_info: Vec<serde_json::Value>,
     rule_reload_tx: Option<mpsc::Sender<oneshot::Sender<RuleReloadResult>>>,
+    geoip: GeoIpResolver,
 ) -> tokio::task::JoinHandle<()> {
     let api_keys: HashSet<String> = config.api_keys.iter().cloned().collect();
     let cors_origins = config.cors_allowed_origins.clone();
@@ -58,6 +61,7 @@ pub async fn start_server(
         rules_info: std::sync::RwLock::new(rules_info),
         api_keys,
         rule_reload_tx,
+        geoip,
     });
 
     let app = routes::build_router(state, &cors_origins);

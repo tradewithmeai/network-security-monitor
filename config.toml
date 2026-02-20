@@ -12,6 +12,11 @@ promiscuous = true
 snaplen = 65535
 bpf_filter = ""
 buffer_size = 10485760
+# Save raw packets to pcap files for offline analysis
+pcap_export = false
+pcap_dir = "captures"
+pcap_max_file_size_mb = 100
+pcap_max_files = 10
 
 [detection]
 port_scan_enabled = true
@@ -23,6 +28,9 @@ port_scan_cooldown_secs = 300
 
 rule_engine_enabled = true
 rule_files = ["rules/*.rules"]
+# Path to MaxMind GeoLite2-City.mmdb file (empty = disabled)
+# Download from https://dev.maxmind.com/geoip/geolite2-free-geolocation-data
+geoip_database = ""
 
 [detection.rule_vars]
 HOME_NET = "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12"
@@ -54,6 +62,8 @@ connections_retention_days = 7
 min_severity = "low"
 store_packet_data = false
 max_packet_store_size = 1500
+# Seconds to suppress duplicate alerts with same (source, classtype, IP)
+dedup_window_secs = 300
 
 [device_security]
 dns_analysis = true
@@ -65,6 +75,10 @@ local_dns_servers = []
 monitored_devices = []
 # Internal network ranges (used for identifying external traffic)
 internal_networks = ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]
+# Minimum seconds between IP-change alerts per device
+ip_change_cooldown_secs = 600
+# Unique IPs per MAC in 60s before classifying as gateway (suppresses IP-change alerts)
+gateway_detection_threshold = 10
 
 # Webhook push notifications for alerts
 # Uncomment and configure to receive alerts via webhook

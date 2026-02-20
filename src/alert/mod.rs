@@ -1,8 +1,12 @@
 pub mod types;
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Instant;
+
 use chrono::Utc;
 use tokio::sync::{broadcast, mpsc};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use types::{Alert, AlertSource, Severity};
@@ -10,19 +14,97 @@ use crate::detection::port_scan::PortScanEvent;
 use crate::storage::StorageEvent;
 
 /// Converts detection events into alerts and sends them to storage and broadcast.
+/// Includes a deduplication cache to suppress repeated identical alerts.
 pub struct AlertManager {
     storage_tx: mpsc::Sender<StorageEvent>,
     alert_broadcast: broadcast::Sender<Alert>,
+    dedup: Mutex<DedupCache>,
+}
+
+/// Deduplication cache. Keyed by (source, classtype, identifying_ip).
+struct DedupCache {
+    entries: HashMap<String, DedupEntry>,
+    window_secs: u64,
+}
+
+struct DedupEntry {
+    last_fired: Instant,
+    suppressed_count: u64,
+}
+
+impl DedupCache {
+    fn new(window_secs: u64) -> Self {
+        Self {
+            entries: HashMap::new(),
+            window_secs,
+        }
+    }
+
+    /// Returns true if this alert should be emitted (not a duplicate).
+    fn should_emit(&mut self, key: &str) -> bool {
+        let now = Instant::now();
+        if let Some(entry) = self.entries.get_mut(key) {
+            if now.duration_since(entry.last_fired).as_secs() < self.window_secs {
+                entry.suppressed_count += 1;
+                return false;
+            }
+            // Window expired - log suppression count and reset
+            if entry.suppressed_count > 0 {
+                debug!(
+                    key = key,
+                    suppressed = entry.suppressed_count,
+                    "alert dedup window reset"
+                );
+            }
+            entry.last_fired = now;
+            entry.suppressed_count = 0;
+            true
+        } else {
+            self.entries.insert(
+                key.to_string(),
+                DedupEntry {
+                    last_fired: now,
+                    suppressed_count: 0,
+                },
+            );
+            true
+        }
+    }
+
+    fn cleanup(&mut self) {
+        let now = Instant::now();
+        self.entries
+            .retain(|_, e| now.duration_since(e.last_fired).as_secs() < self.window_secs * 2);
+    }
 }
 
 impl AlertManager {
     pub fn new(
         storage_tx: mpsc::Sender<StorageEvent>,
         alert_broadcast: broadcast::Sender<Alert>,
+        dedup_window_secs: u64,
     ) -> Self {
         Self {
             storage_tx,
             alert_broadcast,
+            dedup: Mutex::new(DedupCache::new(dedup_window_secs)),
+        }
+    }
+
+    /// Build a dedup key from an alert's identifying characteristics.
+    fn dedup_key(alert: &Alert) -> String {
+        let src = alert
+            .src_ip
+            .map(|ip| ip.to_string())
+            .unwrap_or_default();
+        let classtype = alert.rule_classtype.as_deref().unwrap_or("none");
+        format!("{}:{}:{}", alert.source, classtype, src)
+    }
+
+    /// Periodic cleanup of stale dedup entries (call from detection cleanup interval).
+    pub fn cleanup_dedup(&self) {
+        if let Ok(mut cache) = self.dedup.lock() {
+            cache.cleanup();
         }
     }
 
@@ -67,26 +149,25 @@ impl AlertManager {
             })),
         };
 
-        info!(
-            severity = %alert.severity,
-            source = %alert.source,
-            src = %event.src_ip,
-            dst = %event.dst_ip,
-            "ALERT: {}",
-            msg
-        );
-
-        // Send to storage
-        if let Err(e) = self.storage_tx.send(StorageEvent::WriteAlert(alert.clone())).await {
-            warn!("failed to send alert to storage: {}", e);
-        }
-
-        // Broadcast to WebSocket clients (ignore if no receivers)
-        let _ = self.alert_broadcast.send(alert);
+        self.dispatch(alert).await;
     }
 
-    /// Create and dispatch a generic alert (used by rule engine in Phase 4).
+    /// Create and dispatch a generic alert (used by rule engine, device security, etc.).
     pub async fn alert_generic(&self, alert: Alert) {
+        self.dispatch(alert).await;
+    }
+
+    /// Core dispatch: dedup check -> log -> store -> broadcast.
+    async fn dispatch(&self, alert: Alert) {
+        // Deduplication check
+        let key = Self::dedup_key(&alert);
+        {
+            let mut cache = self.dedup.lock().unwrap();
+            if !cache.should_emit(&key) {
+                return;
+            }
+        }
+
         info!(
             severity = %alert.severity,
             source = %alert.source,

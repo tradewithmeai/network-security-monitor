@@ -14,6 +14,7 @@ use tracing::{debug, error, info, warn};
 use crate::alert::types::Alert;
 use crate::capture::packet::ParsedPacket;
 use crate::config::StorageConfig;
+use crate::detection::connection_tracker::ConnectionRecord;
 use models::{StatsAccumulator, TrafficStats, AppEvent, DnsQueryRecord, DeviceRecord, ProtocolEventRecord};
 
 /// Messages sent to the storage writer task.
@@ -24,6 +25,7 @@ pub enum StorageEvent {
     WriteDnsQuery(DnsQueryRecord),
     UpsertDevice(DeviceRecord),
     WriteProtocolEvent(ProtocolEventRecord),
+    UpsertConnection(ConnectionRecord),
 }
 
 /// Shared database handle for read access (used by web API).
@@ -123,6 +125,7 @@ fn flush_batch(db: &DbHandle, batch: &mut Vec<StorageEvent>) {
             StorageEvent::WriteDnsQuery(record) => queries::insert_dns_query(&conn, &record),
             StorageEvent::UpsertDevice(record) => queries::upsert_device(&conn, &record),
             StorageEvent::WriteProtocolEvent(record) => queries::insert_protocol_event(&conn, &record),
+            StorageEvent::UpsertConnection(record) => queries::upsert_connection(&conn, &record),
         };
         if let Err(e) = result {
             errors += 1;

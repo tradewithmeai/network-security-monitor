@@ -144,6 +144,10 @@ function navigateTo(page) {
         case 'dashboard': loadDashboard(); break;
         case 'alerts': loadAlerts(); break;
         case 'traffic': renderTrafficPage(); break;
+        case 'connections': loadConnections(); break;
+        case 'devices': loadDevices(); break;
+        case 'dns': loadDns(); break;
+        case 'security': loadSecurity(); break;
         case 'rules': loadRules(); break;
     }
 }
@@ -285,6 +289,26 @@ function formatUptime(seconds) {
     if (d > 0) return `${d}d ${h}h ${m}m`;
     if (h > 0) return `${h}h ${m}m`;
     return `${m}m`;
+}
+
+function formatBytes(bytes) {
+    if (bytes === 0) return '0 B';
+    const k = 1024;
+    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+}
+
+function formatNumber(n) {
+    return n.toLocaleString();
+}
+
+function timeAgo(dateStr) {
+    const secs = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000);
+    if (secs < 60) return `${secs}s ago`;
+    if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
+    if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
+    return `${Math.floor(secs / 86400)}d ago`;
 }
 
 // --- Init ---

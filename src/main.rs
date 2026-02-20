@@ -250,6 +250,7 @@ pub(crate) async fn run_monitor(
     let detection_handle = detection::spawn_detection_task(
         &cfg.detection,
         &cfg.device_security,
+        &cfg.alerting,
         rule_engine,
         packet_tx.subscribe(),
         storage_tx.clone(),
@@ -268,6 +269,9 @@ pub(crate) async fn run_monitor(
         None
     };
 
+    // Initialize GeoIP resolver
+    let geoip = detection::geoip::GeoIpResolver::new(&cfg.detection.geoip_database);
+
     // Start web dashboard
     let web_handle = if cfg.web.enabled {
         Some(
@@ -280,6 +284,7 @@ pub(crate) async fn run_monitor(
                 cfg.capture.device.clone(),
                 rules_info,
                 rule_reload_tx,
+                geoip,
             )
             .await,
         )

@@ -479,6 +479,128 @@ select:focus {
     background: var(--text-muted);
 }
 
+/* Summary stats (used in connection/security pages) */
+.summary-stats {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 8px 0;
+}
+
+.summary-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.summary-item:last-child {
+    border-bottom: none;
+}
+
+.summary-label {
+    font-size: 13px;
+    color: var(--text-muted);
+}
+
+.summary-value {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+/* Bar chart items (used in DNS/Security pages) */
+.list-card-content {
+    max-height: 320px;
+    overflow-y: auto;
+    padding: 4px 0;
+}
+
+.bar-item {
+    display: grid;
+    grid-template-columns: 180px 1fr 60px;
+    gap: 10px;
+    align-items: center;
+    padding: 5px 0;
+    font-size: 12px;
+}
+
+.bar-label {
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bar-track {
+    height: 6px;
+    background: var(--bg-primary);
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.bar-fill {
+    height: 100%;
+    background: var(--purple);
+    border-radius: 3px;
+    transition: width 0.3s;
+}
+
+.bar-fill.accent {
+    background: var(--accent);
+}
+
+.bar-fill.danger {
+    background: var(--danger);
+}
+
+.bar-count {
+    text-align: right;
+    color: var(--text-muted);
+    font-weight: 600;
+}
+
+/* Filter inputs */
+.input-filter {
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 13px;
+    width: 180px;
+}
+
+.input-filter:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.input-filter::placeholder {
+    color: var(--text-muted);
+}
+
+.checkbox-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.checkbox-label input[type="checkbox"] {
+    accent-color: var(--accent);
+}
+
+/* Code styling */
+code {
+    font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+    font-size: 12px;
+    color: var(--accent);
+}
+
 /* Responsive */
 @media (max-width: 768px) {
     .chart-grid {
@@ -487,5 +609,9 @@ select:focus {
 
     .stats-grid {
         grid-template-columns: repeat(2, 1fr);
+    }
+
+    .bar-item {
+        grid-template-columns: 120px 1fr 50px;
     }
 }

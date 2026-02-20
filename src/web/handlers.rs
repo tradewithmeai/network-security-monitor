@@ -9,6 +9,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
+use crate::detection::geoip::GeoInfo;
 use crate::storage::queries;
 
 // --- Status ---
@@ -21,6 +22,7 @@ struct StatusResponse {
     unacknowledged_alerts: u64,
     rules_loaded: usize,
     capture_device: String,
+    geoip_enabled: bool,
 }
 
 pub async fn get_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -38,6 +40,7 @@ pub async fn get_status(State(state): State<Arc<AppState>>) -> impl IntoResponse
         unacknowledged_alerts: unacked,
         rules_loaded: state.rule_count.load(Ordering::Relaxed),
         capture_device: state.device_name.clone(),
+        geoip_enabled: state.geoip.is_available(),
     })
 }
 
@@ -153,7 +156,46 @@ pub async fn get_connections(
     let limit = params.limit.unwrap_or(100).min(500);
     let db = state.db.lock().unwrap();
     match queries::get_connections_recent(&db, limit) {
-        Ok(conns) => Json(serde_json::json!({"connections": conns})).into_response(),
+        Ok(conns) => {
+            let enriched: Vec<serde_json::Value> = conns
+                .iter()
+                .map(|c| {
+                    let src_geo = c
+                        .src_ip
+                        .parse()
+                        .ok()
+                        .and_then(|ip| state.geoip.lookup(ip));
+                    let dst_geo = c
+                        .dst_ip
+                        .parse()
+                        .ok()
+                        .and_then(|ip| state.geoip.lookup(ip));
+                    let mut val = serde_json::json!({
+                        "id": c.id,
+                        "src_ip": c.src_ip,
+                        "src_port": c.src_port,
+                        "dst_ip": c.dst_ip,
+                        "dst_port": c.dst_port,
+                        "protocol": c.protocol,
+                        "state": c.state,
+                        "first_seen": c.first_seen,
+                        "last_seen": c.last_seen,
+                        "packets_to_dst": c.packets_to_dst,
+                        "packets_to_src": c.packets_to_src,
+                        "bytes_to_dst": c.bytes_to_dst,
+                        "bytes_to_src": c.bytes_to_src,
+                    });
+                    if let Some(g) = src_geo {
+                        val["src_geo"] = geo_to_json(&g);
+                    }
+                    if let Some(g) = dst_geo {
+                        val["dst_geo"] = geo_to_json(&g);
+                    }
+                    val
+                })
+                .collect();
+            Json(serde_json::json!({"connections": enriched})).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -379,7 +421,35 @@ pub async fn get_top_talkers(
 
     let db = state.db.lock().unwrap();
     match queries::get_top_talkers(&db, &since, limit, params.direction.as_deref()) {
-        Ok(talkers) => Json(serde_json::json!({"top_talkers": talkers})).into_response(),
+        Ok(talkers) => {
+            let enriched: Vec<serde_json::Value> = talkers
+                .iter()
+                .map(|t| {
+                    let geo = t
+                        .ip_address
+                        .parse()
+                        .ok()
+                        .and_then(|ip| state.geoip.lookup(ip));
+                    let mut val = serde_json::json!({
+                        "ip_address": t.ip_address,
+                        "direction": t.direction,
+                        "total_packets": t.total_packets,
+                        "total_bytes": t.total_bytes,
+                    });
+                    if let Some(g) = geo {
+                        val["geo"] = serde_json::json!({
+                            "country_code": g.country_code,
+                            "country_name": g.country_name,
+                            "city": g.city,
+                            "latitude": g.latitude,
+                            "longitude": g.longitude,
+                        });
+                    }
+                    val
+                })
+                .collect();
+            Json(serde_json::json!({"top_talkers": enriched})).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -624,6 +694,141 @@ pub async fn get_security_summary(
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+// --- GeoIP Lookup ---
+
+fn geo_to_json(g: &GeoInfo) -> serde_json::Value {
+    serde_json::json!({
+        "country_code": g.country_code,
+        "country_name": g.country_name,
+        "city": g.city,
+        "latitude": g.latitude,
+        "longitude": g.longitude,
+    })
+}
+
+pub async fn geoip_lookup(
+    State(state): State<Arc<AppState>>,
+    Path(ip): Path<String>,
+) -> impl IntoResponse {
+    if !state.geoip.is_available() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "GeoIP database not loaded"})),
+        )
+            .into_response();
+    }
+
+    let addr: std::net::IpAddr = match ip.parse() {
+        Ok(a) => a,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "invalid IP address"})),
+            )
+                .into_response();
+        }
+    };
+
+    match state.geoip.lookup(addr) {
+        Some(info) => Json(serde_json::json!({
+            "ip": ip,
+            "geo": geo_to_json(&info),
+        }))
+        .into_response(),
+        None => Json(serde_json::json!({
+            "ip": ip,
+            "geo": null,
+            "reason": "private/internal IP or not in database",
+        }))
+        .into_response(),
+    }
+}
+
+// --- PCAP Files ---
+
+#[derive(Serialize)]
+struct PcapFileInfo {
+    filename: String,
+    size_bytes: u64,
+    modified: String,
+}
+
+pub async fn list_pcap_files(State(_state): State<Arc<AppState>>) -> impl IntoResponse {
+    let dir = std::path::Path::new("captures");
+    if !dir.exists() {
+        return Json(serde_json::json!({"files": [], "total": 0})).into_response();
+    }
+
+    let mut files: Vec<PcapFileInfo> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().map_or(false, |ext| ext == "pcap"))
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| {
+                    let duration = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+                    Some(
+                        chrono::DateTime::from_timestamp(duration.as_secs() as i64, 0)?
+                            .to_rfc3339(),
+                    )
+                })
+                .unwrap_or_default();
+            Some(PcapFileInfo {
+                filename: e.file_name().to_string_lossy().to_string(),
+                size_bytes: meta.len(),
+                modified,
+            })
+        })
+        .collect();
+
+    files.sort_by(|a, b| b.modified.cmp(&a.modified));
+    let total = files.len();
+
+    Json(serde_json::json!({"files": files, "total": total})).into_response()
+}
+
+pub async fn download_pcap(Path(filename): Path<String>) -> impl IntoResponse {
+    // Sanitize filename to prevent directory traversal
+    let clean = std::path::Path::new(&filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+
+    if clean.is_empty() || !clean.ends_with(".pcap") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid filename"})),
+        )
+            .into_response();
+    }
+
+    let path = std::path::Path::new("captures").join(clean);
+    match std::fs::read(&path) {
+        Ok(data) => {
+            let headers = [
+                (
+                    axum::http::header::CONTENT_TYPE,
+                    "application/vnd.tcpdump.pcap",
+                ),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    &format!("attachment; filename=\"{}\"", clean),
+                ),
+            ];
+            (headers, data).into_response()
+        }
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "file not found"})),
         )
             .into_response(),
     }

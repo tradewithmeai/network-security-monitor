@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::time::Instant;
 
 use chrono::Utc;
 
@@ -33,18 +34,39 @@ struct DeviceProfile {
     packets_since_flush: u64,
     bytes_since_flush: u64,
     dns_queries_since_flush: u64,
+    /// Whether this device is detected as a gateway/NAT (many IPs behind one MAC).
+    is_gateway: bool,
+    /// Unique IPs seen in the current detection window.
+    recent_ips: HashSet<IpAddr>,
+    /// Start of the current IP detection window.
+    ip_window_start: Instant,
+    /// Last time an IP change alert was fired for this device.
+    last_ip_change_alert: Option<Instant>,
 }
 
 pub struct DeviceProfiler {
     devices: HashMap<String, DeviceProfile>,
     monitored_only: Vec<String>,
+    /// Number of unique IPs in a window before a device is classified as a gateway.
+    gateway_threshold: usize,
+    /// Seconds for the IP detection window.
+    gateway_window_secs: u64,
+    /// Minimum seconds between IP-change alerts per device.
+    ip_change_cooldown_secs: u64,
 }
 
 impl DeviceProfiler {
-    pub fn new(monitored_devices: &[String]) -> Self {
+    pub fn new(
+        monitored_devices: &[String],
+        gateway_threshold: usize,
+        ip_change_cooldown_secs: u64,
+    ) -> Self {
         Self {
             devices: HashMap::new(),
             monitored_only: monitored_devices.to_vec(),
+            gateway_threshold: if gateway_threshold == 0 { 10 } else { gateway_threshold },
+            gateway_window_secs: 60,
+            ip_change_cooldown_secs,
         }
     }
 
@@ -79,11 +101,12 @@ impl DeviceProfiler {
 
     fn update_device(&mut self, mac: &str, ip: Option<IpAddr>, bytes: usize) -> Vec<DeviceEvent> {
         let mut events = Vec::new();
-        let now = Utc::now().to_rfc3339();
+        let now_ts = Utc::now().to_rfc3339();
+        let now = Instant::now();
 
         if let Some(profile) = self.devices.get_mut(mac) {
             // Existing device: update stats
-            profile.last_seen = now;
+            profile.last_seen = now_ts;
             profile.packets_since_flush += 1;
             profile.bytes_since_flush += bytes as u64;
 
@@ -91,14 +114,48 @@ impl DeviceProfiler {
             if let Some(new_ip) = ip {
                 match new_ip {
                     IpAddr::V4(_) => {
+                        // Track unique IPs for gateway detection
+                        if now.duration_since(profile.ip_window_start).as_secs()
+                            > self.gateway_window_secs
+                        {
+                            // Reset window
+                            if !profile.is_gateway
+                                && profile.recent_ips.len() >= self.gateway_threshold
+                            {
+                                profile.is_gateway = true;
+                            }
+                            profile.recent_ips.clear();
+                            profile.ip_window_start = now;
+                        }
+                        profile.recent_ips.insert(new_ip);
+
+                        // Check for gateway threshold mid-window
+                        if !profile.is_gateway
+                            && profile.recent_ips.len() >= self.gateway_threshold
+                        {
+                            profile.is_gateway = true;
+                        }
+
                         if let Some(old_ip) = profile.ipv4 {
                             if old_ip != new_ip {
-                                events.push(DeviceEvent::IpChanged {
-                                    mac: mac.to_string(),
-                                    old_ip,
-                                    new_ip,
-                                });
                                 profile.ipv4 = Some(new_ip);
+
+                                // Only alert if: not a gateway AND cooldown expired
+                                if !profile.is_gateway {
+                                    let can_alert = match profile.last_ip_change_alert {
+                                        Some(last) => now.duration_since(last).as_secs()
+                                            >= self.ip_change_cooldown_secs,
+                                        None => true,
+                                    };
+                                    if can_alert {
+                                        profile.last_ip_change_alert = Some(now);
+                                        events.push(DeviceEvent::IpChanged {
+                                            mac: mac.to_string(),
+                                            old_ip,
+                                            new_ip,
+                                        });
+                                    }
+                                }
                             }
                         } else {
                             profile.ipv4 = Some(new_ip);
@@ -132,11 +189,15 @@ impl DeviceProfiler {
                     ipv6,
                     hostname: None,
                     vendor,
-                    first_seen: now.clone(),
-                    last_seen: now,
+                    first_seen: now_ts.clone(),
+                    last_seen: now_ts,
                     packets_since_flush: 1,
                     bytes_since_flush: bytes as u64,
                     dns_queries_since_flush: 0,
+                    is_gateway: false,
+                    recent_ips: HashSet::new(),
+                    ip_window_start: now,
+                    last_ip_change_alert: None,
                 },
             );
         }
