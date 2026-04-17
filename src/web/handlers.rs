@@ -9,6 +9,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
+use crate::ai;
 use crate::detection::geoip::GeoInfo;
 use crate::storage::queries;
 
@@ -836,25 +837,17 @@ pub async fn download_pcap(Path(filename): Path<String>) -> impl IntoResponse {
 
 // --- Automation API: Reload Rules ---
 
-pub async fn reload_rules(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let reload_tx = match &state.rule_reload_tx {
-        Some(tx) => tx,
-        None => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({"error": "rule engine not enabled"})),
-            )
-                .into_response();
-        }
-    };
+async fn do_rules_reload(state: &AppState) -> Result<usize, (StatusCode, String)> {
+    let reload_tx = state.rule_reload_tx.as_ref().ok_or_else(|| {
+        (StatusCode::SERVICE_UNAVAILABLE, "rule engine not enabled".to_string())
+    })?;
 
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     if reload_tx.send(reply_tx).await.is_err() {
-        return (
+        return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "detection engine not running"})),
-        )
-            .into_response();
+            "detection engine not running".to_string(),
+        ));
     }
 
     match tokio::time::timeout(std::time::Duration::from_secs(10), reply_rx).await {
@@ -865,20 +858,125 @@ pub async fn reload_rules(State(state): State<Arc<AppState>>) -> impl IntoRespon
             if let Ok(mut info) = state.rules_info.write() {
                 *info = result.rules_info;
             }
-            Json(serde_json::json!({
-                "success": true,
-                "rules_loaded": result.rule_count,
-            }))
-            .into_response()
+            Ok(result.rule_count)
         }
-        Ok(Err(_)) => (
+        Ok(Err(_)) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "reload channel dropped"})),
+            "reload channel dropped".to_string(),
+        )),
+        Err(_) => Err((
+            StatusCode::GATEWAY_TIMEOUT,
+            "rule reload timed out".to_string(),
+        )),
+    }
+}
+
+pub async fn reload_rules(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    match do_rules_reload(&state).await {
+        Ok(count) => Json(serde_json::json!({
+            "success": true,
+            "rules_loaded": count,
+        }))
+        .into_response(),
+        Err((status, msg)) => {
+            (status, Json(serde_json::json!({"error": msg}))).into_response()
+        }
+    }
+}
+
+// --- AI Alert Analysis ---
+
+pub async fn analyze_alert(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if !state.ai_config.enabled {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "AI analysis is disabled"})),
+        )
+            .into_response();
+    }
+
+    let alert = {
+        let conn = state.db.lock().unwrap();
+        match queries::get_alert_by_id(&conn, &id) {
+            Ok(Some(a)) => a,
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({"error": "alert not found"})),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({"error": e.to_string()})),
+                )
+                    .into_response();
+            }
+        }
+    };
+
+    // Return cached analysis if already done
+    {
+        let conn = state.db.lock().unwrap();
+        if let Ok(Some(existing)) = queries::get_analysis_by_alert(&conn, &id) {
+            return Json(serde_json::json!({"analysis": existing, "cached": true})).into_response();
+        }
+    }
+
+    match ai::analyze(&alert, &state.db, &state.ai_config, &state.http_client).await {
+        Ok(analysis) => Json(serde_json::json!({"analysis": analysis, "cached": false})).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e})),
         )
             .into_response(),
-        Err(_) => (
-            StatusCode::GATEWAY_TIMEOUT,
-            Json(serde_json::json!({"error": "rule reload timed out"})),
+    }
+}
+
+pub async fn get_alert_analysis(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let conn = state.db.lock().unwrap();
+    match queries::get_analysis_by_alert(&conn, &id) {
+        Ok(Some(analysis)) => Json(serde_json::json!({"analysis": analysis})).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "no analysis found for this alert"})),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let checked_at = Utc::now().to_rfc3339();
+    match do_rules_reload(&state).await {
+        Ok(rules_loaded) => Json(serde_json::json!({
+            "status": "ok",
+            "action": "health_check",
+            "rules_reloaded": true,
+            "rules_loaded": rules_loaded,
+            "uptime_seconds": (Utc::now() - state.start_time).num_seconds(),
+            "checked_at": checked_at,
+        }))
+        .into_response(),
+        Err((_code, msg)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "status": "error",
+                "action": "health_check",
+                "error": msg,
+                "checked_at": checked_at,
+            })),
         )
             .into_response(),
     }

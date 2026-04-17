@@ -91,9 +91,16 @@ function renderAlertsTable(data) {
                 <td>${time}</td>
                 <td><span class="severity ${alert.severity}">${alert.severity}</span></td>
                 <td>${alert.source}</td>
-                <td>${escapeHtml(alert.msg)}</td>
+                <td class="alert-msg-cell" id="msg-cell-${alert.id}">
+                    <span class="msg-raw">${escapeHtml(alert.msg)}</span>
+                    <span class="msg-ai" style="display:none"></span>
+                    <div class="msg-ai-action" style="display:none"></div>
+                </td>
                 <td>${src || '--'} &rarr; ${dst || '--'}</td>
-                <td>${ackBtn}</td>
+                <td style="white-space:nowrap">
+                    ${ackBtn}
+                    <button class="btn btn-sm" id="ai-btn-${alert.id}" onclick="analyzeAlert('${alert.id}')" style="margin-left:4px" title="AI analysis">AI</button>
+                </td>
             </tr>
         `;
     }).join('');

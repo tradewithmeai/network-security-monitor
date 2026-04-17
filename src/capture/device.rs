@@ -3,7 +3,11 @@ use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum DeviceError {
+    #[cfg(windows)]
     #[error("no capture devices found - is Npcap installed?")]
+    NoDevices,
+    #[cfg(not(windows))]
+    #[error("no capture devices found - is libpcap installed? (apt install libpcap-dev)")]
     NoDevices,
     #[error("device not found: {0}")]
     NotFound(String),

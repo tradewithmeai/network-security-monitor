@@ -1027,3 +1027,123 @@ pub struct SecuritySummary {
     pub affected_devices: u64,
     pub dns_leaks: u64,
 }
+
+// --- AI Analysis ---
+
+pub fn get_alert_by_id(conn: &Connection, id: &str) -> Result<Option<AlertRow>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT id, timestamp, severity, source, msg, src_ip, src_port, dst_ip, dst_port, protocol, rule_sid, rule_classtype, rule_priority, acknowledged, metadata
+         FROM alerts WHERE id = ?1 LIMIT 1",
+    )?;
+    let mut rows = stmt.query_map(params![id], |row| {
+        Ok(AlertRow {
+            id: row.get(0)?,
+            timestamp: row.get(1)?,
+            severity: row.get(2)?,
+            source: row.get(3)?,
+            msg: row.get(4)?,
+            src_ip: row.get(5)?,
+            src_port: row.get(6)?,
+            dst_ip: row.get(7)?,
+            dst_port: row.get(8)?,
+            protocol: row.get(9)?,
+            rule_sid: row.get(10)?,
+            rule_classtype: row.get(11)?,
+            rule_priority: row.get(12)?,
+            acknowledged: row.get::<_, i32>(13)? != 0,
+            metadata: row.get(14)?,
+        })
+    })?;
+    match rows.next() {
+        Some(row) => Ok(Some(row?)),
+        None => Ok(None),
+    }
+}
+
+pub fn get_recent_similar_count(
+    conn: &Connection,
+    src_ip: &str,
+    rule_sid: Option<i32>,
+    days: i64,
+) -> Result<u64, rusqlite::Error> {
+    if let Some(sid) = rule_sid {
+        conn.query_row(
+            "SELECT COUNT(*) FROM alerts WHERE src_ip = ?1 AND rule_sid = ?2 AND timestamp >= datetime('now', ?3)",
+            params![src_ip, sid, format!("-{} days", days)],
+            |row| row.get(0),
+        )
+    } else {
+        conn.query_row(
+            "SELECT COUNT(*) FROM alerts WHERE src_ip = ?1 AND timestamp >= datetime('now', ?2)",
+            params![src_ip, format!("-{} days", days)],
+            |row| row.get(0),
+        )
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AlertAnalysisRow {
+    pub id: String,
+    pub alert_id: String,
+    pub analyzed_at: String,
+    pub model: String,
+    pub description: String,
+    pub likely_cause: Option<String>,
+    pub suggested_action: Option<String>,
+    pub requires_attention: bool,
+    pub lb_context: Option<String>,
+    pub human_reviewed: bool,
+    pub human_notes: Option<String>,
+}
+
+pub fn insert_analysis(conn: &Connection, a: &AlertAnalysisRow) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "INSERT OR REPLACE INTO alert_analyses
+         (id, alert_id, analyzed_at, model, description, likely_cause, suggested_action, requires_attention, lb_context, raw_response, human_reviewed, human_notes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            a.id,
+            a.alert_id,
+            a.analyzed_at,
+            a.model,
+            a.description,
+            a.likely_cause,
+            a.suggested_action,
+            a.requires_attention as i32,
+            a.lb_context,
+            Option::<String>::None, // raw_response stored separately if needed
+            a.human_reviewed as i32,
+            a.human_notes,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn get_analysis_by_alert(
+    conn: &Connection,
+    alert_id: &str,
+) -> Result<Option<AlertAnalysisRow>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT id, alert_id, analyzed_at, model, description, likely_cause, suggested_action, requires_attention, lb_context, human_reviewed, human_notes
+         FROM alert_analyses WHERE alert_id = ?1 LIMIT 1",
+    )?;
+    let mut rows = stmt.query_map(params![alert_id], |row| {
+        Ok(AlertAnalysisRow {
+            id: row.get(0)?,
+            alert_id: row.get(1)?,
+            analyzed_at: row.get(2)?,
+            model: row.get(3)?,
+            description: row.get(4)?,
+            likely_cause: row.get(5)?,
+            suggested_action: row.get(6)?,
+            requires_attention: row.get::<_, i32>(7)? != 0,
+            lb_context: row.get(8)?,
+            human_reviewed: row.get::<_, i32>(9)? != 0,
+            human_notes: row.get(10)?,
+        })
+    })?;
+    match rows.next() {
+        Some(row) => Ok(Some(row?)),
+        None => Ok(None),
+    }
+}

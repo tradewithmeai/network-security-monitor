@@ -46,15 +46,21 @@ regex = "1"
 # Embed web assets in binary
 rust-embed = "8"
 
-# HTTP client for webhook delivery
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# HTTP client for webhook delivery and tray status polling
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+
+# HMAC-SHA256 for Betty agent payload signing
+hmac = "0.12"
+sha2 = "0.10"
 
 # GeoIP lookup
 maxminddb = "0.24"
 
-# Windows service support
+# Windows service support and tray companion
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.7"
+tray-icon = "0.19"
+open = "5"
 
 [dev-dependencies]
 tempfile = "3"

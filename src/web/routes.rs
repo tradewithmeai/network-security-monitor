@@ -35,6 +35,7 @@ pub fn build_router(state: Arc<AppState>, cors_origins: &[String]) -> Router {
             get(handlers::export_traffic_stats),
         )
         .route("/rules/reload", post(handlers::reload_rules))
+        .route("/control/health-check", post(handlers::health_check))
         .route("/geoip/{ip}", get(handlers::geoip_lookup))
         .route("/pcap/files", get(handlers::list_pcap_files))
         .route("/pcap/download/{filename}", get(handlers::download_pcap))
@@ -45,6 +46,9 @@ pub fn build_router(state: Arc<AppState>, cors_origins: &[String]) -> Router {
         .route("/dns/summary", get(handlers::get_dns_summary))
         .route("/security/protocols", get(handlers::get_protocol_events))
         .route("/security/summary", get(handlers::get_security_summary))
+        // AI analysis routes
+        .route("/alerts/{id}/analyze", post(handlers::analyze_alert))
+        .route("/alerts/{id}/analysis", get(handlers::get_alert_analysis))
         // API key auth middleware (skipped when no keys configured)
         .layer(middleware::from_fn_with_state(
             state.clone(),

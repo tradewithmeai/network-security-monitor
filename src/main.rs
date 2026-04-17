@@ -5,7 +5,9 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
+mod ai;
 mod alert;
+mod betty;
 mod capture;
 mod config;
 mod detection;
@@ -13,7 +15,11 @@ mod storage;
 mod web;
 
 #[cfg(windows)]
+mod autostart;
+#[cfg(windows)]
 mod service;
+#[cfg(windows)]
+mod tray;
 
 #[derive(Parser)]
 #[command(name = "nsm", about = "Network Security Monitor")]
@@ -25,6 +31,14 @@ struct Cli {
     /// Run as a Windows service (internal, used by SCM)
     #[arg(long, hide = true)]
     service: bool,
+
+    /// Install tray companion in Windows Startup folder
+    #[arg(long, hide = false)]
+    install_autostart: bool,
+
+    /// Remove tray companion from Windows Startup folder
+    #[arg(long, hide = false)]
+    remove_autostart: bool,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -44,10 +58,34 @@ enum Commands {
     Install,
     /// Uninstall the Windows service (requires Administrator)
     Uninstall,
+    /// Show system tray status companion (no console window)
+    Tray {
+        /// NSM dashboard URL to poll and open
+        #[arg(long, default_value = "http://127.0.0.1:8080")]
+        url: String,
+    },
 }
 
 fn main() {
     let cli = Cli::parse();
+
+    // Autostart flags: handle early before any other setup
+    #[cfg(windows)]
+    if cli.install_autostart {
+        match autostart::install_autostart() {
+            Ok(()) => println!("Tray autostart installed."),
+            Err(e) => { eprintln!("Failed: {}", e); std::process::exit(1); }
+        }
+        return;
+    }
+    #[cfg(windows)]
+    if cli.remove_autostart {
+        match autostart::remove_autostart() {
+            Ok(()) => println!("Tray autostart removed."),
+            Err(e) => { eprintln!("Failed: {}", e); std::process::exit(1); }
+        }
+        return;
+    }
 
     // Service mode: dispatch to Windows SCM immediately (no console setup)
     #[cfg(windows)]
@@ -56,6 +94,17 @@ fn main() {
             eprintln!("Service dispatch failed: {}", e);
             std::process::exit(1);
         });
+        return;
+    }
+
+    // Tray mode: detach console, run tray on main thread
+    #[cfg(windows)]
+    if let Some(Commands::Tray { url }) = cli.command {
+        unsafe {
+            extern "system" { fn FreeConsole() -> i32; }
+            FreeConsole();
+        }
+        tray::run(url);
         return;
     }
 
@@ -103,6 +152,11 @@ fn main() {
                 eprintln!("Service commands are only available on Windows");
                 std::process::exit(1);
             }
+        }
+        Some(Commands::Tray { .. }) => {
+            // Already handled above for Windows; non-Windows fallthrough
+            eprintln!("Tray is only available on Windows");
+            std::process::exit(1);
         }
         cmd => {
             // Run the monitor (default or explicit `run` subcommand)
@@ -269,6 +323,16 @@ pub(crate) async fn run_monitor(
         None
     };
 
+    // Spawn Betty Sentinel agent
+    let betty_handle = betty::spawn(
+        cfg.betty.clone(),
+        db.clone(),
+        cfg.capture.device.clone(),
+        cfg.general.data_dir.clone(),
+        rule_count,
+        shutdown_rx.clone(),
+    );
+
     // Initialize GeoIP resolver
     let geoip = detection::geoip::GeoIpResolver::new(&cfg.detection.geoip_database);
 
@@ -285,6 +349,7 @@ pub(crate) async fn run_monitor(
                 rules_info,
                 rule_reload_tx,
                 geoip,
+                cfg.ai.clone(),
             )
             .await,
         )
@@ -353,6 +418,8 @@ pub(crate) async fn run_monitor(
                     .await
             {
                 error!("capture error: {}", e);
+                // Non-zero exit so SCM failure actions (restart with delay) trigger
+                std::process::exit(1);
             }
         });
     });
@@ -375,6 +442,7 @@ pub(crate) async fn run_monitor(
     if let Some(handle) = webhook_handle {
         let _ = handle.await;
     }
+    let _ = betty_handle.await;
     if let Some(handle) = web_handle {
         handle.abort();
     }

@@ -117,6 +117,24 @@ fn create_tables(conn: &Connection) -> Result<(), rusqlite::Error> {
 
         CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp);
         CREATE INDEX IF NOT EXISTS idx_events_level ON events(level);
+
+        CREATE TABLE IF NOT EXISTS alert_analyses (
+            id                 TEXT PRIMARY KEY,
+            alert_id           TEXT NOT NULL UNIQUE,
+            analyzed_at        TEXT NOT NULL,
+            model              TEXT NOT NULL,
+            description        TEXT NOT NULL,
+            likely_cause       TEXT,
+            suggested_action   TEXT,
+            requires_attention INTEGER NOT NULL DEFAULT 0,
+            lb_context         TEXT,
+            raw_response       TEXT,
+            human_reviewed     INTEGER NOT NULL DEFAULT 0,
+            human_notes        TEXT,
+            FOREIGN KEY (alert_id) REFERENCES alerts(id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_analyses_alert_id ON alert_analyses(alert_id);
         ",
     )?;
     Ok(())

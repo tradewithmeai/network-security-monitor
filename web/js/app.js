@@ -282,6 +282,75 @@ async function loadRules() {
     `).join('');
 }
 
+// --- AI Alert Analysis ---
+
+async function analyzeAlert(id) {
+    const btn = document.getElementById(`ai-btn-${id}`);
+    const cell = document.getElementById(`msg-cell-${id}`);
+    if (!btn || !cell) return;
+
+    btn.disabled = true;
+    btn.textContent = '...';
+
+    try {
+        const data = await api(`/alerts/${id}/analyze`, { method: 'POST' });
+        if (data.error) {
+            btn.textContent = 'AI';
+            btn.disabled = false;
+            btn.title = data.error;
+            return;
+        }
+        const analysis = data.analysis;
+        showAlertAnalysis(id, analysis, cell, btn);
+    } catch (e) {
+        btn.textContent = 'AI';
+        btn.disabled = false;
+    }
+}
+
+function showAlertAnalysis(id, analysis, cell, btn) {
+    const aiSpan = cell.querySelector('.msg-ai');
+    const actionDiv = cell.querySelector('.msg-ai-action');
+
+    aiSpan.textContent = analysis.description || '';
+    aiSpan.style.display = 'inline';
+    cell.querySelector('.msg-raw').style.display = 'none';
+
+    if (analysis.requires_attention && analysis.suggested_action) {
+        actionDiv.innerHTML = `<span style="color:var(--severity-high);font-weight:600">&#9888; ${escapeHtml(analysis.suggested_action)}</span>`;
+        actionDiv.style.display = 'block';
+    }
+
+    btn.textContent = 'RAW';
+    btn.disabled = false;
+    btn.onclick = () => toggleAlertView(id);
+}
+
+function toggleAlertView(id) {
+    const cell = document.getElementById(`msg-cell-${id}`);
+    const btn = document.getElementById(`ai-btn-${id}`);
+    if (!cell) return;
+
+    const rawSpan = cell.querySelector('.msg-raw');
+    const aiSpan = cell.querySelector('.msg-ai');
+    const actionDiv = cell.querySelector('.msg-ai-action');
+    const showingAi = aiSpan.style.display !== 'none';
+
+    if (showingAi) {
+        rawSpan.style.display = 'inline';
+        aiSpan.style.display = 'none';
+        if (actionDiv) actionDiv.style.display = 'none';
+        btn.textContent = 'AI';
+        btn.onclick = () => analyzeAlert(id);
+    } else {
+        rawSpan.style.display = 'none';
+        aiSpan.style.display = 'inline';
+        if (actionDiv && actionDiv.innerHTML) actionDiv.style.display = 'block';
+        btn.textContent = 'RAW';
+        btn.onclick = () => toggleAlertView(id);
+    }
+}
+
 // --- Utilities ---
 
 function escapeHtml(str) {

@@ -20,6 +20,10 @@ pub struct Config {
     pub webhooks: Vec<WebhookTarget>,
     #[serde(default)]
     pub device_security: DeviceSecurityConfig,
+    #[serde(default)]
+    pub betty: BettyConfig,
+    #[serde(default)]
+    pub ai: AiConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -191,6 +195,68 @@ impl Default for DeviceSecurityConfig {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct BettyConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default = "default_betty_agent_id")]
+    pub agent_id: String,
+    #[serde(default)]
+    pub secret_hex: String,
+}
+
+impl Default for BettyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            agent_id: default_betty_agent_id(),
+            secret_hex: String::new(),
+        }
+    }
+}
+
+fn default_betty_agent_id() -> String { "nsm-desktop".into() }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AiConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_ai_model")]
+    pub model: String,
+    #[serde(default = "default_ai_timeout")]
+    pub timeout_secs: u64,
+    #[serde(default)]
+    pub little_brother_db: String,
+    #[serde(default = "default_lb_url")]
+    pub little_brother_url: String,
+    #[serde(default = "default_lb_context_minutes")]
+    pub context_window_minutes: i64,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_key: String::new(),
+            model: default_ai_model(),
+            timeout_secs: default_ai_timeout(),
+            little_brother_db: String::new(),
+            little_brother_url: default_lb_url(),
+            context_window_minutes: default_lb_context_minutes(),
+        }
+    }
+}
+
+fn default_ai_model() -> String { "claude-haiku-4-5-20251001".into() }
+fn default_ai_timeout() -> u64 { 30 }
+fn default_lb_url() -> String { "http://127.0.0.1:5000".into() }
+fn default_lb_context_minutes() -> i64 { 3 }
+
 fn default_internal_networks() -> Vec<String> {
     vec![
         "192.168.0.0/16".into(),
@@ -328,6 +394,8 @@ impl Config {
             alerting: AlertingConfig::default(),
             webhooks: vec![],
             device_security: DeviceSecurityConfig::default(),
+            betty: BettyConfig::default(),
+            ai: AiConfig::default(),
         }
     }
 

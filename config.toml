@@ -101,3 +101,19 @@ gateway_detection_threshold = 10
 # name = "generic-json"
 # url = "http://my-server:5000/nsm-alerts"
 # format = "json"
+
+[betty]
+enabled = true
+url = "http://127.0.0.1:8400"
+agent_id = "nsm-desktop"
+secret_hex = "73072fcde0a7e75abfe256b41c6c5f1fecb770c9d76e13a97704383d2dcbb997"
+nsm_url = "http://127.0.0.1:8080"
+
+[ai]
+enabled = true
+api_key = ""   # Set your Anthropic API key here
+model = "claude-haiku-4-5-20251001"
+timeout_secs = 30
+little_brother_url = "http://127.0.0.1:5000"
+little_brother_db = "D:/Documents/11Projects/little-brother-v4/little_brother.db"
+context_window_minutes = 3

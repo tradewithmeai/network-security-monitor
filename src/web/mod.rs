@@ -15,7 +15,7 @@ use tracing::info;
 
 use crate::alert::types::Alert;
 use crate::capture::packet::ParsedPacket;
-use crate::config::WebConfig;
+use crate::config::{AiConfig, WebConfig};
 use crate::detection::geoip::GeoIpResolver;
 use crate::detection::RuleReloadResult;
 use crate::storage::DbHandle;
@@ -33,6 +33,8 @@ pub struct AppState {
     pub api_keys: HashSet<String>,
     pub rule_reload_tx: Option<mpsc::Sender<oneshot::Sender<RuleReloadResult>>>,
     pub geoip: GeoIpResolver,
+    pub ai_config: AiConfig,
+    pub http_client: reqwest::Client,
 }
 
 /// Start the web server. Returns a JoinHandle for the server task.
@@ -46,9 +48,15 @@ pub async fn start_server(
     rules_info: Vec<serde_json::Value>,
     rule_reload_tx: Option<mpsc::Sender<oneshot::Sender<RuleReloadResult>>>,
     geoip: GeoIpResolver,
+    ai_config: AiConfig,
 ) -> tokio::task::JoinHandle<()> {
     let api_keys: HashSet<String> = config.api_keys.iter().cloned().collect();
     let cors_origins = config.cors_allowed_origins.clone();
+
+    let http_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(ai_config.timeout_secs))
+        .build()
+        .expect("http client");
 
     let state = Arc::new(AppState {
         db,
@@ -62,6 +70,8 @@ pub async fn start_server(
         api_keys,
         rule_reload_tx,
         geoip,
+        ai_config,
+        http_client,
     });
 
     let app = routes::build_router(state, &cors_origins);
