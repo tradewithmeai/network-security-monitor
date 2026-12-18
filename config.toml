@@ -106,7 +106,7 @@ gateway_detection_threshold = 10
 enabled = true
 url = "http://127.0.0.1:8400"
 agent_id = "nsm-desktop"
-secret_hex = "73072fcde0a7e75abfe256b41c6c5f1fecb770c9d76e13a97704383d2dcbb997"
+secret_hex = ""
 nsm_url = "http://127.0.0.1:8080"
 
 [ai]
